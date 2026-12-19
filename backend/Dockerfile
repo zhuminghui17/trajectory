@@ -8,6 +8,11 @@ ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
 # CPU-only PyTorch for the embedding model: the default wheel bundles CUDA and adds several GB.
 RUN pip install torch --index-url https://download.pytorch.org/whl/cpu
 
+# Playwright's bundled Node driver needs libatomic, which python:slim does not ship.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY pyproject.toml ./
 COPY trajectory ./trajectory
 RUN pip install -e ".[semantic]" && playwright install --with-deps chromium
