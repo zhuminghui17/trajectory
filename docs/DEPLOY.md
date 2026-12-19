@@ -3,7 +3,7 @@
 The backend runs on **Railway** and the frontend on **Vercel**. The backend can't run on Vercel: each race keeps a headless Chromium, a background runner and a live event stream open for minutes, and Vercel functions don't stay running that long.
 
 ```
-Vercel (Next.js) ──HTTPS──▶ Railway: backend container ──▶ Railway Postgres
+Vercel (Next.js) ──HTTPS──▶ Railway: backend container ──▶ Postgres (Supabase or Railway)
                                        └─ volume at /app/data (screenshots, model cache)
 ```
 
@@ -13,13 +13,13 @@ Anyone can view experiments and results. Starting or cancelling experiments, loa
 
 1. In Railway, create a project and choose **Deploy from GitHub repo**, then pick this repository.
 2. Open the new service's **Settings** and set **Root Directory** to `backend`. Railway then finds `backend/railway.json`, builds `backend/Dockerfile` and health-checks `/api/health`.
-3. In the project, add a database with **New → Database → PostgreSQL**.
+3. Set up the database: either use **Supabase** (see [Using Supabase](#using-supabase-for-the-database)), or add a Railway database with **New → Database → PostgreSQL**.
 4. In the backend service, add a **Volume** mounted at `/app/data`.
 5. Under the backend service's **Variables**, set:
 
    | Variable | Value |
    |---|---|
-   | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` (a reference to the database's URL; the code converts it for the async driver) |
+   | `DATABASE_URL` | Supabase: the Session pooler string (below). Railway Postgres: `${{Postgres.DATABASE_URL}}`. The code converts either for the async driver. |
    | `RUN_PASSWORD` | your run password |
    | `CORS_ORIGINS` | your Vercel URL, e.g. `https://trajectory.vercel.app` (comma-separated if more than one) |
    | `CORS_ORIGIN_REGEX` | optional, to allow Vercel preview deploys: `https://trajectory-.*\.vercel\.app` |
@@ -32,6 +32,29 @@ Anyone can view experiments and results. Starting or cancelling experiments, loa
 7. Give the service at least **2 GB of memory**. Chromium and the embedding model need it.
 
 Each deploy runs `alembic upgrade head` before starting, so the database schema stays current.
+
+## Using Supabase for the database
+
+Supabase replaces only the database. The backend container and the `/app/data` volume for screenshots stay on Railway.
+
+1. In the Supabase project, click **Connect** (top of the dashboard) and choose the **Session pooler** connection string. It looks like:
+   `postgresql://postgres.<project-ref>:[YOUR-PASSWORD]@aws-0-<region>.pooler.supabase.com:5432/postgres`
+2. Replace `[YOUR-PASSWORD]` with the database password from project creation. If the password contains characters such as `@`, `:`, `/` or `%`, percent-encode them (`@` → `%40`), or reset it in **Project Settings → Database** to letters and digits.
+3. Paste the result into Railway as `DATABASE_URL`.
+
+Which connection string to use:
+
+| Supabase option | Use it? |
+|---|---|
+| **Session pooler** (`…pooler.supabase.com:5432`) | ✅ Yes. Works over IPv4 and supports everything the app does. |
+| Transaction pooler (`…pooler.supabase.com:6543`) | Works too: the app detects it and turns off asyncpg's prepared-statement cache. The session pooler is still the simpler choice. |
+| Direct connection (`db.<ref>.supabase.co:5432`) | ❌ No. It is IPv6-only unless you buy Supabase's IPv4 add-on, so Railway can't reach it. |
+
+SSL is turned on automatically for Supabase hosts. On the first deploy, `alembic upgrade head` creates the tables; you can browse them under **Table Editor** in Supabase.
+
+The migrations also turn on **Row Level Security** for every table, with no policies. Supabase's auto-generated REST API, which anyone holding the project's anon key can call, therefore can't read or change Trajectory's data. The backend connects as the table owner, which RLS doesn't restrict, so it keeps working normally.
+
+Note: free Supabase projects pause after about a week without activity. Restore the project from the Supabase dashboard if the backend starts failing its health checks with connection errors.
 
 ## 2. Vercel: frontend
 
