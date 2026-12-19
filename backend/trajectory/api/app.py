@@ -12,7 +12,7 @@ from typing import Any
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sse_starlette.sse import EventSourceResponse
@@ -21,6 +21,7 @@ from ..agents.registry import ARCHITECTURES, PRESETS, provider_available
 from ..browsers.base import BrowserProvider
 from ..browsers.kernel import KernelProvider
 from ..browsers.local import LocalPlaywrightProvider
+from .. import storage
 from ..config import settings
 from ..database.models import AgentRun, AnalysisResult, Base, Challenge, Experiment, NavigationEvent
 from ..database.session import SessionLocal, engine
@@ -50,6 +51,7 @@ async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
         await db.execute(update(AgentRun).where(AgentRun.status.in_(["pending", "starting", "running"]))
                          .values(status="failed", outcome_reason="server_restart"))
         await db.commit()
+    await storage.ensure_bucket()
     provider = make_provider()
     app.state.provider = provider
     app.state.runner = ExperimentRunner(provider)
@@ -57,6 +59,7 @@ async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
     for exp_id in list(app.state.runner._tasks):
         await app.state.runner.cancel(exp_id)
     await provider.stop()
+    await storage.drain()
 
 
 app = FastAPI(title="Trajectory", version="0.1.0", lifespan=lifespan)
@@ -84,7 +87,20 @@ async def require_run_password(x_run_password: str | None = Header(default=None)
 
 Guarded = Depends(require_run_password)
 settings.screenshot_dir.mkdir(parents=True, exist_ok=True)
-app.mount("/media", StaticFiles(directory=str(settings.data_dir)), name="media")
+
+
+@app.get("/media/screenshots/{key:path}", include_in_schema=False)
+async def screenshot_file(key: str):  # type: ignore[no-untyped-def]
+    """Serve from local disk; otherwise redirect to the Supabase bucket (if configured)."""
+    root = settings.screenshot_dir.resolve()
+    path = (root / key).resolve()
+    if not path.is_relative_to(root):
+        raise HTTPException(404)
+    if path.is_file():
+        return FileResponse(path, headers={"Cache-Control": "public, max-age=86400"})
+    if storage.enabled():
+        return RedirectResponse(storage.public_url(key), status_code=302)
+    raise HTTPException(404)
 
 
 # ------------------------------------------------------------------ schemas

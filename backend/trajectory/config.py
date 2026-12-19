@@ -82,6 +82,10 @@ class Settings:
     typesafe_api_key: str | None = field(default_factory=lambda: _env("TYPESAFE_API_KEY"))
     aimlapi_api_key: str | None = field(default_factory=lambda: _env("AIMLAPI_API_KEY"))
     kernel_api_key: str | None = field(default_factory=lambda: _env("KERNEL_API_KEY"))
+    # Optional Supabase Storage for screenshots. Without these, screenshots stay on local disk only.
+    supabase_url: str | None = field(default_factory=lambda: (_env("SUPABASE_URL") or "").rstrip("/") or None)
+    supabase_secret_key: str | None = field(default_factory=lambda: _env("SUPABASE_SECRET_KEY"))
+    screenshot_bucket: str = field(default_factory=lambda: _env("SCREENSHOT_BUCKET", "screenshots"))
 
     @property
     def jev_api_key(self) -> str | None:

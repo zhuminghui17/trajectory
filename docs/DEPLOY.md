@@ -4,7 +4,8 @@ The backend runs on **Railway** and the frontend on **Vercel**. The backend can'
 
 ```
 Vercel (Next.js) ──HTTPS──▶ Railway: backend container ──▶ Postgres (Supabase or Railway)
-                                       └─ volume at /app/data (screenshots, model cache)
+                                       ├─ Supabase Storage bucket "screenshots" (optional)
+                                       └─ volume at /app/data (local screenshot copies, model cache)
 ```
 
 Anyone can view experiments and results. Starting or cancelling experiments, loading today's race and recomputing analysis need the **run password** (`RUN_PASSWORD`). The setup page asks for it once and keeps it in that browser. If `RUN_PASSWORD` is missing on a server that uses Postgres, those endpoints refuse every request, so a misconfigured deploy can't spend your API credit.
@@ -26,6 +27,8 @@ Anyone can view experiments and results. Starting or cancelling experiments, loa
    | `TRAJECTORY_ANTHROPIC_API_KEY` | Claude agents |
    | `TYPESAFE_API_KEY` | Jev |
    | `OPENAI_API_KEY`, `GEMINI_API_KEY` | optional; agents with no key show as unavailable |
+   | `SUPABASE_URL` | optional: `https://<project-ref>.supabase.co`, for storing screenshots in Supabase |
+   | `SUPABASE_SECRET_KEY` | optional: Supabase **Project Settings → API Keys → Secret key** (`sb_secret_…`; a legacy `service_role` key also works). Railway only, never Vercel. |
    | `MAX_CONCURRENCY` | optional, default `4` |
 
 6. Under **Settings → Networking**, choose **Generate Domain**. The result is the backend URL, e.g. `https://trajectory-backend.up.railway.app`.
@@ -55,6 +58,26 @@ SSL is turned on automatically for Supabase hosts. On the first deploy, `alembic
 The migrations also turn on **Row Level Security** for every table, with no policies. Supabase's auto-generated REST API, which anyone holding the project's anon key can call, therefore can't read or change Trajectory's data. The backend connects as the table owner, which RLS doesn't restrict, so it keeps working normally.
 
 Note: free Supabase projects pause after about a week without activity. Restore the project from the Supabase dashboard if the backend starts failing its health checks with connection errors.
+
+## Screenshots in Supabase Storage
+
+With `SUPABASE_URL` and `SUPABASE_SECRET_KEY` set, the backend:
+
+- creates a **public** bucket named `screenshots` on startup, if it doesn't exist (set `SCREENSHOT_BUCKET` to use another name). If your key can't create buckets, create it yourself under **Storage → New bucket** and tick **Public bucket**.
+- uploads each screenshot in the background as it's taken, so a slow or failed upload never holds up a race
+- serves `/media/screenshots/…` from local disk when the file is there, and otherwise redirects to the bucket. Screenshots therefore survive redeploys, and the Railway volume becomes optional.
+
+The bucket is public, like the results. Anyone with an image's address can view it, but only the backend can upload.
+
+**Old experiments** (run before storage was set up, or imported with SQL): add the same two variables to your local `.env`, then upload the local screenshots once:
+
+```bash
+cd backend
+uv run python -m trajectory.upload_screenshots                # all local experiments
+uv run python -m trajectory.upload_screenshots 69e2d60fbe60   # or only some
+```
+
+It's safe to re-run, since existing files are simply overwritten.
 
 ## 2. Vercel: frontend
 
