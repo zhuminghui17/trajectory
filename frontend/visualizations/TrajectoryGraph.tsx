@@ -18,7 +18,7 @@ import {
   getBezierPath,
   useReactFlow,
 } from "@xyflow/react";
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { NavEvent } from "@/lib/api";
 import { fmtMs } from "@/lib/colors";
 import { GraphNode, buildTrajectoryGraph } from "@/lib/graph";
@@ -135,6 +135,7 @@ function GraphInner({ paths, start, target, agents, events = [], hidden, focus, 
   const [nodes, setNodes] = useState<Node<PageData>[]>([]);
   const [edges, setEdges] = useState<Edge<FlowEdgeData>[]>([]);
   const { fitView, setViewport } = useReactFlow();
+  const frame = useRef<HTMLDivElement>(null);
 
   const visiblePaths = useMemo(
     () => Object.fromEntries(Object.entries(paths).filter(([id]) => !hidden.has(id))),
@@ -149,24 +150,52 @@ function GraphInner({ paths, start, target, agents, events = [], hidden, focus, 
 
   useEffect(() => {
     let cancelled = false;
+    // Only forward moves shape the layout. A revisit (dashed) goes back to a page the agent
+    // already saw; letting it into the layout would bend the normal paths backwards.
+    // Edges into the start or out of the target can only be revisits too.
     const pairs = new Map<string, { source: string; target: string }>();
-    graph.edges.forEach((e) => pairs.set(`${e.source}>${e.target}`, { source: e.source, target: e.target }));
+    graph.edges.forEach((e) => {
+      if (e.isBacktrack || e.source === e.target) return;
+      const s = graph.nodes.find((n) => n.id === e.source);
+      const t = graph.nodes.find((n) => n.id === e.target);
+      if (t?.isStart || s?.isTarget) return;
+      pairs.set(`${e.source}>${e.target}`, { source: e.source, target: e.target });
+    });
+    // Input order = the earliest hop at which any agent reached the page, then agent order.
+    // It seeds crossing minimization so each agent's path tends to keep its own row.
+    const agentIdx = Object.fromEntries(agents.map((a, i) => [a.id, i]));
+    const firstHop = (n: GraphNode) => Math.min(...n.visits.map((v) => v.order));
+    const firstAgent = (n: GraphNode) => Math.min(...n.runIds.map((r) => agentIdx[r] ?? 99));
+    const ordered = [...graph.nodes].sort((a, b) => firstHop(a) - firstHop(b) || firstAgent(a) - firstAgent(b));
     elk
       .layout({
         id: "root",
         layoutOptions: {
           "elk.algorithm": "layered",
           "elk.direction": "RIGHT",
-          "elk.layered.spacing.nodeNodeBetweenLayers": "70",
-          "elk.spacing.nodeNode": "28",
-          "elk.layered.cycleBreaking.strategy": "DEPTH_FIRST",
-          "elk.layered.nodePlacement.strategy": "BRANDES_KOEPF",
-          // Long paths wrap onto several rows instead of one unreadably wide line.
-          "elk.layered.wrapping.strategy": "MULTI_EDGE",
-          "elk.aspectRatio": "1.8",
-          "elk.layered.wrapping.additionalEdgeSpacing": "24",
+          "elk.layered.spacing.nodeNodeBetweenLayers": "56",
+          "elk.spacing.nodeNode": "24",
+          "elk.layered.spacing.edgeNodeBetweenLayers": "16",
+          // Only edges in a real cycle (two agents walking between the same pages in opposite
+          // directions) are flipped; every other step points right.
+          "elk.layered.cycleBreaking.strategy": "GREEDY",
+          // Columns follow hops: a page sits as far left as its shortest route from the start allows.
+          "elk.layered.layering.strategy": "LONGEST_PATH_SOURCE",
+          "elk.layered.crossingMinimization.strategy": "LAYER_SWEEP",
+          "elk.layered.crossingMinimization.greedySwitch.type": "TWO_SIDED",
+          "elk.layered.thoroughness": "60",
+          "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
+          "elk.separateConnectedComponents": "false",
         },
-        children: graph.nodes.map((n) => ({ id: n.id, width: nodeWidth(n.title, n.runIds.length), height: NODE_H })),
+        children: ordered.map((n) => ({
+          id: n.id,
+          width: nodeWidth(n.title, n.runIds.length),
+          height: NODE_H,
+          // The start is always the leftmost column and the target the rightmost.
+          ...(n.isStart || n.isTarget
+            ? { layoutOptions: { "elk.layered.layering.layerConstraint": n.isStart ? "FIRST_SEPARATE" : "LAST_SEPARATE" } }
+            : {}),
+        })),
         edges: [...pairs.entries()].map(([k, p]) => ({ id: k, sources: [p.source], targets: [p.target] })),
       })
       .then((res) => {
@@ -205,15 +234,20 @@ function GraphInner({ paths, start, target, agents, events = [], hidden, focus, 
             };
           }),
         );
-        // Small graphs fit the frame. Large ones open readable at the top-left and are panned.
-        const xs = Object.values(pos);
+        // Fit the whole graph when it stays readable. A long race opens at the start, readable,
+        // and is panned to the right.
         requestAnimationFrame(() => {
-          if (xs.length <= 40) fitView({ padding: 0.12, duration: 300, maxZoom: 1 });
+          const w = frame.current?.clientWidth ?? 1000;
+          const kids = res.children ?? [];
+          const gw = Math.max(1, ...kids.map((c) => (c.x ?? 0) + (c.width ?? 0)));
+          const gh = Math.max(1, ...kids.map((c) => (c.y ?? 0) + (c.height ?? 0)));
+          const fit = Math.min(1, (w - 48) / gw, (height - 48) / gh);
+          if (fit >= 0.55) fitView({ padding: 0.08, duration: 300, maxZoom: 1 });
           else {
-            const z = 0.8;
-            const minX = Math.min(...xs.map((p) => p.x));
-            const minY = Math.min(...xs.map((p) => p.y));
-            setViewport({ x: -minX * z + 24, y: -minY * z + 24, zoom: z }, { duration: 300 });
+            const z = Math.max(0.55, Math.min(0.8, (height - 48) / gh));
+            const s0 = pos[start] ?? { x: 0, y: 0 };
+            const y = Math.min(24, height / 2 - (s0.y + NODE_H / 2) * z);
+            setViewport({ x: -s0.x * z + 24, y, zoom: z }, { duration: 300 });
           }
         });
       });
@@ -224,7 +258,7 @@ function GraphInner({ paths, start, target, agents, events = [], hidden, focus, 
   }, [layoutKey, focus, agents]);
 
   return (
-    <div style={{ height }} className="w-full">
+    <div ref={frame} style={{ height }} className="w-full">
       <ReactFlow
         nodes={nodes}
         edges={edges}
