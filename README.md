@@ -8,9 +8,11 @@ The first environment is [Luke's Wiki Race](https://arcade.weidnerluke.com/wiki-
 
 **Live:** [trajectory-bench.vercel.app](https://trajectory-bench.vercel.app). Anyone can browse experiments and results; starting new runs needs a password.
 
+![Five agents' paths from Michael Jordan to Zeus, drawn on one trajectory graph](docs/images/trajectory-graph.png)
+
 ## Example: Michael Jordan → Zeus
 
-One experiment with five agents, run on the same challenge at the same time ([view it live](https://trajectory-bench.vercel.app/experiments/69e2d60fbe60)). All five reached Zeus, each by a different route:
+One experiment with five agents, run on the same challenge at the same time ([view it live](https://trajectory-bench.vercel.app/experiments/69e2d60fbe60), or read the [full report as a PDF](docs/trajectory-michael-jordan-to-zeus.pdf)). All five reached Zeus, each by a different route:
 
 | Agent | Track | Hops | Wall time | Path |
 |---|---|---:|---:|---|
@@ -28,6 +30,12 @@ This is a single run, shown as an example, not a benchmark result. Wikipedia pag
 - **Trajectory graph:** every path drawn on one graph (React Flow + ELK). Backtracks show as dashed edges, and revisited pages are counted.
 - **Analysis:** timing broken down into model, browser and overhead time; observed path efficiency; semantic progress toward the target at each hop; revisits and cycles; and pairwise path similarity.
 - **History** of every experiment, with its full configuration recorded for reproducibility.
+
+![Experiment header and live agent cards, all five reached the target](docs/images/arena.png)
+
+![Semantic convergence, speed versus observed efficiency, and latency breakdown charts](docs/images/charts.png)
+
+![Agent comparison table with hops, actions, efficiency, timing and tokens](docs/images/comparison.png)
 
 ## Agents
 
