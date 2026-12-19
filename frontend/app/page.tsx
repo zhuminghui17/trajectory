@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Preset, api } from "@/lib/api";
+import { Preset, api, runPassword } from "@/lib/api";
 
 const TRACK_INFO: Record<string, string> = {
   decision: "Chooses from a structured list of the page's valid links",
@@ -163,6 +163,7 @@ export default function SetupPage() {
           </label>
           <p className="text-[11px] text-ink-2">The game itself also ends a run after 49 clicks.</p>
         </section>
+        <RunPasswordField />
         {error && <p className="text-sm" style={{ color: "var(--critical)" }}>✕ {error}</p>}
         <button onClick={launch} disabled={busy || !selected.length || !start || !target}
           className="w-full rounded-lg py-3 font-medium bg-ink text-surface disabled:opacity-40">
@@ -170,6 +171,53 @@ export default function SetupPage() {
         </button>
       </aside>
     </div>
+  );
+}
+
+/** Shown when the server requires a run password. Viewing results never needs it. */
+function RunPasswordField() {
+  const [required, setRequired] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [value, setValue] = useState("");
+  const [msg, setMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.health().then((h) => setRequired(h.run_password_required)).catch(() => {});
+    setSaved(Boolean(runPassword.get()));
+  }, []);
+  if (!required) return null;
+
+  const save = async () => {
+    setMsg(null);
+    try {
+      await api.checkPassword(value);
+      runPassword.set(value);
+      setSaved(true);
+      setValue("");
+    } catch (e) {
+      setMsg((e as Error).message);
+    }
+  };
+
+  if (saved) {
+    return (
+      <p className="flex items-center justify-between text-xs text-ink-2">
+        <span>✓ Run password saved in this browser</span>
+        <button className="underline hover:text-ink" onClick={() => { runPassword.clear(); setSaved(false); }}>Forget</button>
+      </p>
+    );
+  }
+  return (
+    <section className="space-y-1.5">
+      <label className="block text-sm text-ink-2" htmlFor="run-password">Run password (needed to start experiments)</label>
+      <div className="flex gap-2">
+        <input id="run-password" type="password" value={value} onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && value && save()} autoComplete="current-password"
+          className="min-w-0 flex-1 rounded-md border border-line bg-plane px-2 py-1" />
+        <button onClick={save} disabled={!value} className="rounded-md border border-line px-3 py-1 text-sm hover:bg-plane disabled:opacity-40">Unlock</button>
+      </div>
+      {msg && <p className="text-xs" style={{ color: "var(--critical)" }}>✕ {msg}</p>}
+    </section>
   );
 }
 
