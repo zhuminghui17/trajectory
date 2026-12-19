@@ -23,7 +23,7 @@ if config.config_file_name is not None:
 from trajectory.config import settings  # noqa: E402
 from trajectory.database.models import Base  # noqa: E402
 
-config.set_main_option("sqlalchemy.url", settings.database_url)
+config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))  # escape for configparser
 target_metadata = Base.metadata
 
 # other values from the config, defined by the needs of env.py,

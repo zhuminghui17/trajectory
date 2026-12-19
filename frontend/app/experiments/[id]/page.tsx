@@ -65,7 +65,7 @@ export default function ExperimentPage({ params }: { params: Promise<{ id: strin
           <Stat label="Status" value={experiment.status} />
           <span className="text-[11px] text-ink-2">{connected ? "● live" : "○ offline"}</span>
           {running && (
-            <button onClick={() => api.cancel(id)} className="rounded-lg border border-line px-3 py-1.5 text-sm hover:bg-plane">
+            <button onClick={() => api.cancel(id).catch((e) => alert(`Could not cancel: ${(e as Error).message}`))} className="rounded-lg border border-line px-3 py-1.5 text-sm hover:bg-plane">
               Cancel
             </button>
           )}
@@ -126,7 +126,7 @@ export default function ExperimentPage({ params }: { params: Promise<{ id: strin
             </Card>
           )}
           <div className="flex justify-end">
-            <button className="text-xs text-ink-2 hover:text-ink" onClick={() => api.analysis(id, true).then(setAnalysis)}>
+            <button className="text-xs text-ink-2 hover:text-ink" onClick={() => api.analysis(id, true).then(setAnalysis).catch((e) => alert(`Could not recompute: ${(e as Error).message}`))}>
               Recompute analysis (picks up newer best observed paths)
             </button>
           </div>

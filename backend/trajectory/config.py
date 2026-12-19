@@ -34,11 +34,28 @@ def _env(name: str, default: str | None = None) -> str | None:
     return value if value not in (None, "") else default
 
 
+def _database_url() -> str:
+    """DATABASE_URL, rewritten for the async drivers (Railway and others hand out postgres:// URLs)."""
+    url = _env("DATABASE_URL", f"sqlite+aiosqlite:///{BACKEND_DIR / 'trajectory.db'}")
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+asyncpg://" + url[len(prefix):]
+    return url
+
+
 @dataclass(frozen=True)
 class Settings:
-    database_url: str = field(
-        default_factory=lambda: _env("DATABASE_URL", f"sqlite+aiosqlite:///{BACKEND_DIR / 'trajectory.db'}")
+    database_url: str = field(default_factory=_database_url)
+    # Password for anything that spends money or launches a browser (starting experiments, daily race, ...).
+    # Unset is allowed only for local SQLite development; on any other database those endpoints are closed.
+    run_password: str | None = field(default_factory=lambda: _env("RUN_PASSWORD"))
+    cors_origins: tuple[str, ...] = field(
+        default_factory=lambda: tuple(
+            o.strip() for o in (_env("CORS_ORIGINS") or "http://localhost:3000,http://127.0.0.1:3000").split(",") if o.strip()
+        )
     )
+    # Optional regex for extra origins, e.g. Vercel preview URLs: https://trajectory-.*\.vercel\.app
+    cors_origin_regex: str | None = field(default_factory=lambda: _env("CORS_ORIGIN_REGEX"))
     data_dir: Path = field(default_factory=lambda: Path(_env("TRAJECTORY_DATA_DIR", str(BACKEND_DIR / "data"))))
     wiki_race_url: str = field(
         default_factory=lambda: _env("WIKI_RACE_URL", "https://arcade.weidnerluke.com/wiki-race")

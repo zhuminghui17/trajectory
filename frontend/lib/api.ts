@@ -141,10 +141,19 @@ export interface Analysis {
   pairs: PairAnalysis[];
 }
 
+// The run password lives only in this browser (localStorage) and is sent with every request as a header.
+const PASSWORD_KEY = "trajectory.runPassword";
+export const runPassword = {
+  get: () => (typeof window === "undefined" ? null : window.localStorage.getItem(PASSWORD_KEY)),
+  set: (v: string) => window.localStorage.setItem(PASSWORD_KEY, v),
+  clear: () => window.localStorage.removeItem(PASSWORD_KEY),
+};
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const pw = runPassword.get();
   const r = await fetch(`${API_BASE}${path}`, {
     ...init,
-    headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
+    headers: { "content-type": "application/json", ...(pw ? { "x-run-password": pw } : {}), ...(init?.headers ?? {}) },
     cache: "no-store",
   });
   if (!r.ok) {
@@ -159,6 +168,8 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  health: () => req<{ ok: boolean; run_password_required: boolean }>("/api/health"),
+  checkPassword: (pw: string) => req<{ ok: boolean }>("/api/auth/check", { method: "POST", headers: { "x-run-password": pw } }),
   agents: () => req<{ presets: Preset[] }>("/api/agents"),
   challenges: () => req<{ id: string; start: string; target: string; source: string }[]>("/api/challenges"),
   daily: () => req<{ id: string; start: string; target: string }>("/api/challenges/daily"),

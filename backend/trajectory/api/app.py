@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import logging
 from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -59,7 +60,29 @@ async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
 
 
 app = FastAPI(title="Trajectory", version="0.1.0", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=list(settings.cors_origins),
+    allow_origin_regex=settings.cors_origin_regex,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+def _password_required() -> bool:
+    return bool(settings.run_password) or not settings.database_url.startswith("sqlite")
+
+
+async def require_run_password(x_run_password: str | None = Header(default=None)) -> None:
+    """Guard for endpoints that spend API credit or launch browsers. Viewing results stays public."""
+    if settings.run_password:
+        if not x_run_password or not hmac.compare_digest(x_run_password.encode(), settings.run_password.encode()):
+            raise HTTPException(401, "Wrong or missing run password")
+    elif not settings.database_url.startswith("sqlite"):
+        raise HTTPException(503, "Runs are disabled: RUN_PASSWORD is not set on the server")
+
+
+Guarded = Depends(require_run_password)
 settings.screenshot_dir.mkdir(parents=True, exist_ok=True)
 app.mount("/media", StaticFiles(directory=str(settings.data_dir)), name="media")
 
@@ -110,7 +133,12 @@ def exp_out(e: Experiment, with_runs: bool = True) -> dict[str, Any]:
 # ------------------------------------------------------------------ catalog
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
-    return {"ok": True, "browser_provider": settings.browser_provider}
+    return {"ok": True, "browser_provider": settings.browser_provider, "run_password_required": _password_required()}
+
+
+@app.post("/api/auth/check", dependencies=[Guarded])
+async def check_password() -> dict[str, Any]:
+    return {"ok": True}
 
 
 @app.get("/api/agents")
@@ -154,13 +182,13 @@ async def list_challenges() -> list[dict[str, Any]]:
     return [{"id": c.id, "start": c.start_page, "target": c.target_page, "source": c.source} for c in rows]
 
 
-@app.post("/api/challenges")
+@app.post("/api/challenges", dependencies=[Guarded])
 async def create_challenge(body: ChallengeIn) -> dict[str, Any]:
     c = await get_or_create_challenge(body.start, body.target, body.source)
     return {"id": c.id, "start": c.start_page, "target": c.target_page, "source": c.source}
 
 
-@app.get("/api/challenges/daily")
+@app.get("/api/challenges/daily", dependencies=[Guarded])
 async def daily_challenge() -> dict[str, Any]:
     """Read today's race from the game's home page heading ('<start> to <target>')."""
     provider: BrowserProvider = app.state.provider
@@ -200,7 +228,7 @@ async def daily_challenge() -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------ experiments
-@app.post("/api/experiments")
+@app.post("/api/experiments", dependencies=[Guarded])
 async def create_experiment(body: ExperimentIn) -> dict[str, Any]:
     if not body.agents:
         raise HTTPException(422, "Select at least one agent")
@@ -269,7 +297,7 @@ async def get_experiment(exp_id: str) -> dict[str, Any]:
         return exp_out(e)
 
 
-@app.post("/api/experiments/{exp_id}/start")
+@app.post("/api/experiments/{exp_id}/start", dependencies=[Guarded])
 async def start_experiment(exp_id: str) -> dict[str, Any]:
     e = await get_experiment(exp_id)
     if e["status"] != "created":
@@ -278,7 +306,7 @@ async def start_experiment(exp_id: str) -> dict[str, Any]:
     return {"ok": True}
 
 
-@app.post("/api/experiments/{exp_id}/cancel")
+@app.post("/api/experiments/{exp_id}/cancel", dependencies=[Guarded])
 async def cancel_experiment(exp_id: str) -> dict[str, Any]:
     return {"cancelled": await app.state.runner.cancel(exp_id)}
 
@@ -294,8 +322,9 @@ async def list_events(exp_id: str, run_id: str | None = None) -> list[dict[str, 
 
 
 @app.get("/api/experiments/{exp_id}/analysis")
-async def get_analysis(exp_id: str, refresh: bool = False) -> dict[str, Any]:
+async def get_analysis(exp_id: str, refresh: bool = False, x_run_password: str | None = Header(default=None)) -> dict[str, Any]:
     if refresh:
+        await require_run_password(x_run_password)
         from ..analytics.service import analyze_experiment
 
         return await analyze_experiment(exp_id)

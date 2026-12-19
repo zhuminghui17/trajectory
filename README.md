@@ -148,6 +148,11 @@ Found by inspecting the live site and its JS bundle (details in [docs/PLAN.md](d
 - Agents can reach only `arcade.weidnerluke.com`, `en.wikipedia.org` and `upload.wikimedia.org`. Everything else is blocked at the network layer.
 - Page content is untrusted. LLM prompts state that link titles are data, and vision agents are told to ignore any instructions shown on screen.
 - Outbound requests to Wikipedia use a generic client User-Agent.
+- Starting or cancelling experiments needs the run password (`RUN_PASSWORD`, sent as the `X-Run-Password` header). Viewing results is public. Without a password, runs are open only on local SQLite; on any other database they are refused.
+
+## Deploying
+
+Backend on Railway (with Postgres and a volume), frontend on Vercel: see [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Roadmap
 
