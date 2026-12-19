@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal
 
+from .. import storage
 from ..environments.base import Observation
 from ..environments.wiki_race import WikiRaceEnvironment
 
@@ -78,8 +79,10 @@ class AgentContext:
         try:
             self.screenshot_dir.mkdir(parents=True, exist_ok=True)
             name = f"{label}.jpg"
-            await self.env.session.screenshot(path=str(self.screenshot_dir / name))
-            return f"{self.media_prefix}/{name}"
+            data = await self.env.session.screenshot(path=str(self.screenshot_dir / name))
+            media_path = f"{self.media_prefix}/{name}"
+            storage.upload_in_background(media_path.removeprefix("/media/screenshots/"), data)
+            return media_path
         except Exception:  # noqa: BLE001
             return None
 
