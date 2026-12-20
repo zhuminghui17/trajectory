@@ -88,6 +88,35 @@ def upload_in_background(key: str, data: bytes) -> None:
     task.add_done_callback(_pending.discard)
 
 
+async def delete_folders(folders: list[str]) -> int:
+    """Delete every object directly under each folder (e.g. "<experiment_id>/<run_id>").
+
+    Returns how many objects were deleted. Raises on failure.
+    """
+    if not enabled() or not folders:
+        return 0
+    base = f"{settings.supabase_url}/storage/v1/object"
+    deleted = 0
+    async with httpx.AsyncClient(timeout=30, headers=_headers()) as client:
+        for folder in folders:
+            while True:
+                r = await client.post(f"{base}/list/{settings.screenshot_bucket}",
+                                      json={"prefix": folder, "limit": 1000, "offset": 0})
+                if r.status_code >= 300:
+                    raise RuntimeError(f"Supabase Storage HTTP {r.status_code}: {r.text[:200]}")
+                # Folders come back with a null id; only files are deleted.
+                names = [f"{folder}/{o['name']}" for o in r.json() if o.get("id")]
+                if not names:
+                    break
+                r = await client.request("DELETE", f"{base}/{settings.screenshot_bucket}", json={"prefixes": names})
+                if r.status_code >= 300:
+                    raise RuntimeError(f"Supabase Storage HTTP {r.status_code}: {r.text[:200]}")
+                deleted += len(names)
+                if len(names) < 1000:
+                    break
+    return deleted
+
+
 async def drain(timeout: float = 30) -> None:
     """Wait for in-flight uploads (called on shutdown)."""
     if _pending:
