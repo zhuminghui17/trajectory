@@ -3,6 +3,11 @@
 Each agent run is its own asyncio task with its own isolated browser session, deadline and action
 budget. A slow, failing or cancelled agent never blocks the others. Analysis runs only after every
 run has finished, so it never affects measured execution time.
+
+Database writes never sit on an agent's timed path. Events go to the live stream at once and are
+queued for one background writer, which commits whatever has piled up in a single transaction.
+Against a hosted Postgres every commit is several network round trips; awaiting them inside the
+agent loop showed up as seconds of "overhead" per step in production.
 """
 
 from __future__ import annotations
@@ -41,7 +46,10 @@ class ExperimentRunner:
         self.provider = provider
         self.bus = bus
         self._tasks: dict[str, asyncio.Task[None]] = {}
-        self._db_lock = asyncio.Lock()  # SQLite allows one writer at a time; harmless on Postgres
+        # One writer for every experiment: SQLite allows one writer at a time, and on Postgres a
+        # batch per commit keeps round trips down.
+        self._writes: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+        self._writer: asyncio.Task[None] | None = None
 
     def is_running(self, experiment_id: str) -> bool:
         t = self._tasks.get(experiment_id)
@@ -69,24 +77,59 @@ class ExperimentRunner:
             await asyncio.gather(t, return_exceptions=True)
 
     # ------------------------------------------------------------------
-    async def _update(self, model: type, id_: str, **fields: Any) -> None:
-        async with self._db_lock, SessionLocal() as db:
-            obj = await db.get(model, id_)
-            if obj is None:
-                return
-            for k, v in fields.items():
-                setattr(obj, k, v)
+    def _enqueue(self, op: str, payload: Any) -> None:
+        if self._writer is None or self._writer.done():
+            self._writer = asyncio.create_task(self._write_loop(), name="db-writer")
+        self._writes.put_nowait((op, payload))
+
+    async def _flush(self) -> None:
+        """Wait until every queued write is committed (or has failed and been logged)."""
+        await self._writes.join()
+
+    async def _write_loop(self) -> None:
+        while True:
+            batch = [await self._writes.get()]
+            while not self._writes.empty():
+                batch.append(self._writes.get_nowait())
+            try:
+                try:
+                    await self._apply(batch)
+                except Exception:  # noqa: BLE001 - retry one by one so one bad row doesn't drop the rest
+                    for item in batch:
+                        try:
+                            await self._apply([item])
+                        except Exception:  # noqa: BLE001
+                            log.exception("could not write %s", item[0])
+            finally:
+                for _ in batch:
+                    self._writes.task_done()
+
+    @staticmethod
+    async def _apply(batch: list[tuple[str, Any]]) -> None:
+        async with SessionLocal() as db:
+            for op, payload in batch:
+                if op == "event":
+                    ev: TrajectoryEvent = payload
+                    db.add(NavigationEvent(**ev.model_dump()))
+                    if ev.screenshot:
+                        run = await db.get(AgentRun, ev.run_id)
+                        if run:
+                            run.last_screenshot = ev.screenshot
+                else:
+                    model, id_, fields = payload
+                    obj = await db.get(model, id_)
+                    if obj is not None:
+                        for k, v in fields.items():
+                            setattr(obj, k, v)
             await db.commit()
 
+    async def _update(self, model: type, id_: str, **fields: Any) -> None:
+        """Queue a row update. Ordered with events; await _flush() when it must be in the database."""
+        self._enqueue("update", (model, id_, fields))
+
     async def _persist_event(self, ev: TrajectoryEvent) -> None:
-        async with self._db_lock, SessionLocal() as db:
-            db.add(NavigationEvent(**ev.model_dump()))
-            if ev.screenshot:
-                run = await db.get(AgentRun, ev.run_id)
-                if run:
-                    run.last_screenshot = ev.screenshot
-            await db.commit()
         self.bus.publish(ev.experiment_id, {"type": "event", "event": ev.model_dump(mode="json")})
+        self._enqueue("event", ev)
 
     async def _run_experiment(self, experiment_id: str) -> None:
         async with SessionLocal() as db:
@@ -119,6 +162,7 @@ class ExperimentRunner:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
         await self._update(Experiment, experiment_id, status=final_status, finished_at=_now())
+        await self._flush()  # analysis and clients reloading the page read these rows
         self.bus.publish(experiment_id, {"type": "experiment", "status": final_status})
 
         # Post-race analysis (semantic embeddings etc.), outside the measured window.
