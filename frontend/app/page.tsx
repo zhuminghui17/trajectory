@@ -33,12 +33,9 @@ export default function SetupPage() {
   useEffect(() => {
     api.agents().then((d) => {
       setPresets(d.presets);
-      // Default lineup: every model agent that has a key configured, plus one random baseline as the control.
-      const random = d.presets.find((p) => p.id === "random");
+      // Default lineup: every model agent that has a key configured. The random baseline stays in the list to add by hand.
       const models = d.presets.filter((p) => p.available && p.id !== "random");
-      const lineup: Selected[] = models.map((p, i) => ({ key: i + 1, preset: p }));
-      if (random) lineup.push({ key: 100, preset: random, seed: 1 });
-      setSelected(lineup);
+      setSelected(models.map((p, i) => ({ key: i + 1, preset: p })));
     }).catch((e) => setError(`Backend unreachable: ${e.message}`));
     api.challenges().then((c) => setRecent(c.slice(0, 6))).catch(() => {});
   }, []);
