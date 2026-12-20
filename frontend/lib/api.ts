@@ -177,7 +177,11 @@ export const api = {
   experiment: (id: string) => req<Experiment>(`/api/experiments/${id}`),
   events: (id: string) => req<NavEvent[]>(`/api/experiments/${id}/events`),
   analysis: (id: string, refresh = false) => req<Analysis>(`/api/experiments/${id}/analysis${refresh ? "?refresh=true" : ""}`),
-  remove: (id: string) => req<{ deleted: string; screenshots_removed: boolean | null }>(`/api/experiments/${id}`, { method: "DELETE" }),
+  remove: (id: string, password?: string) =>
+    req<{ deleted: string; screenshots_removed: boolean | null }>(`/api/experiments/${id}`, {
+      method: "DELETE",
+      ...(password ? { headers: { "x-run-password": password } } : {}),
+    }),
   cancel: (id: string) => req<{ cancelled: boolean }>(`/api/experiments/${id}/cancel`, { method: "POST" }),
   create: (body: unknown) => req<Experiment>("/api/experiments", { method: "POST", body: JSON.stringify(body) }),
 };
