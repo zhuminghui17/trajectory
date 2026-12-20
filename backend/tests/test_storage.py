@@ -46,3 +46,26 @@ def test_media_route_serves_local_then_redirects(monkeypatch: pytest.MonkeyPatch
 def test_media_route_404s_without_storage(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
     _settings(monkeypatch, tmp_path, supabase_url=None, supabase_secret_key=None)
     assert TestClient(app_module.app).get("/media/screenshots/a/b/c.jpg", follow_redirects=False).status_code == 404
+
+
+def test_delete_folders_lists_then_deletes_files(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    import asyncio
+    import json
+
+    import httpx
+
+    _settings(monkeypatch, tmp_path, supabase_url="https://p.supabase.co", supabase_secret_key="sb_secret_abc")
+    calls: list[tuple[str, str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content or b"{}")
+        calls.append((request.method, request.url.path, body))
+        if request.url.path.endswith("/object/list/screenshots"):
+            return httpx.Response(200, json=[{"name": "hop-000.jpg", "id": "1"}, {"name": "sub", "id": None}])
+        return httpx.Response(200, json=[])
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(storage.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    assert asyncio.run(storage.delete_folders(["exp/run"])) == 1
+    assert calls[0] == ("POST", "/storage/v1/object/list/screenshots", {"prefix": "exp/run", "limit": 1000, "offset": 0})
+    assert calls[1] == ("DELETE", "/storage/v1/object/screenshots", {"prefixes": ["exp/run/hop-000.jpg"]})

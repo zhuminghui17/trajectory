@@ -6,6 +6,7 @@ import asyncio
 import hmac
 import json
 import logging
+import shutil
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -14,7 +15,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sse_starlette.sse import EventSourceResponse
 
 from ..agents.registry import ARCHITECTURES, PRESETS, provider_available
@@ -325,6 +326,38 @@ async def start_experiment(exp_id: str) -> dict[str, Any]:
 @app.post("/api/experiments/{exp_id}/cancel", dependencies=[Guarded])
 async def cancel_experiment(exp_id: str) -> dict[str, Any]:
     return {"cancelled": await app.state.runner.cancel(exp_id)}
+
+
+@app.delete("/api/experiments/{exp_id}", dependencies=[Guarded])
+async def delete_experiment(exp_id: str) -> dict[str, Any]:
+    """Delete an experiment with its runs, events, analysis and screenshots. Not while it runs."""
+    if app.state.runner.is_running(exp_id):
+        raise HTTPException(409, "Cancel the experiment before deleting it")
+    async with SessionLocal() as db:
+        exp = await db.get(Experiment, exp_id)
+        if exp is None:
+            raise HTTPException(404, "Experiment not found")
+        run_ids = list((await db.execute(select(AgentRun.id).where(AgentRun.experiment_id == exp_id))).scalars())
+        # Explicit deletes, so this doesn't depend on foreign-key cascades being enabled.
+        await db.execute(delete(NavigationEvent).where(NavigationEvent.experiment_id == exp_id))
+        await db.execute(delete(AnalysisResult).where(AnalysisResult.experiment_id == exp_id))
+        await db.execute(delete(AgentRun).where(AgentRun.experiment_id == exp_id))
+        await db.execute(delete(Experiment).where(Experiment.id == exp_id))
+        await db.commit()
+
+    root = settings.screenshot_dir.resolve()
+    local = (root / exp_id).resolve()
+    if local.is_relative_to(root) and local != root and local.is_dir():
+        shutil.rmtree(local, ignore_errors=True)
+    screenshots_removed: bool | None = None
+    if storage.enabled():
+        try:
+            await storage.delete_folders([f"{exp_id}/{r}" for r in run_ids])
+            screenshots_removed = True
+        except Exception as exc:  # noqa: BLE001 - the rows are gone either way
+            log.warning("Could not delete screenshots for %s: %s", exp_id, exc)
+            screenshots_removed = False
+    return {"deleted": exp_id, "screenshots_removed": screenshots_removed}
 
 
 @app.get("/api/experiments/{exp_id}/events")
